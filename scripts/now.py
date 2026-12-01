@@ -1,10 +1,11 @@
 """Draw Bogotá's buses right now, with bunched pairs, from TransMilenio's open GTFS-Realtime feed.
 
-Usage: python now.py OUT_DIR   ->  OUT_DIR/now-dark.svg, OUT_DIR/now-light.svg
+Usage: python now.py OUT_DIR   ->  OUT_DIR/now.svg
 """
 import sys
 import time
 import urllib.request
+from base64 import b64encode
 from datetime import datetime, timedelta, timezone
 from itertools import combinations
 from math import asin, cos, radians, sin, sqrt
@@ -16,11 +17,17 @@ FEED = "https://gtfs.transmilenio.gov.co/positions.pb"
 BOGOTA = timezone(timedelta(hours=-5))  # ponytail: Colombia has no DST, so no tzdata needed
 LAT0, LAT1, LON0, LON1 = 4.47, 4.84, -74.23, -73.99  # city box, Soacha included
 MAX_M, MOVE_M, STALE_S, GAP_S = 150, 50, 600, 90
-W, H, MX, MY, MW, MH = 720, 380, 36, 24, 216, 332  # card, then map box
-THEMES = {
-    "dark": dict(bg="#0d1117", ink="#e6edf3", muted="#7d8590", line="#30363d", dot="#8b949e", signal="#ff6a3d"),
-    "light": dict(bg="#ffffff", ink="#1f2328", muted="#59636e", line="#d1d9e0", dot="#6e7781", signal="#d9481c"),
-}
+W, H, MX, MY, MW, MH = 1200, 720, 730, 50, 403, 620  # card, then map box (keeps Bogotá's aspect)
+INK, PAPER, MUTED, ACCENT = "#141414", "#F4EFE6", "#9A958D", "#FF5B2E"
+FONTS = Path(__file__).parent / "fonts"
+
+
+def fonts() -> str:
+    """Archivo (OFL, fonts/OFL.txt) embedded, since an SVG shown as an image cannot fetch fonts."""
+    face = lambda n: (  # noqa: E731
+        f"@font-face{{font-family:{n[0].upper()};src:url(data:font/woff2;base64,"
+        f"{b64encode((FONTS / f'archivo-{n}.woff2').read_bytes()).decode()})}}")
+    return f"<style>{face('display')}{face('text')}</style>"
 
 
 def buses(m) -> dict:
@@ -57,35 +64,27 @@ def xy(lat, lon) -> tuple[int, int]:
     return round(MX + (lon - LON0) / (LON1 - LON0) * MW), round(MY + (LAT1 - lat) / (LAT1 - LAT0) * MH)
 
 
-def render(bs, pairs, header_ts, now_ts, theme="dark") -> str:
-    c = THEMES[theme]
+def render(bs, pairs, header_ts, now_ts) -> str:
     paused = not bs or now_ts - header_ts > STALE_S
-    sig = c["muted"] if paused else c["signal"]
     at = datetime.fromtimestamp(header_ts, BOGOTA).strftime("%H:%M")
     dots = "".join(f"M{x} {y}h0" for x, y in sorted({xy(la, lo) for _, _, la, lo in bs.values()}))
     hot = "".join(f"M{x} {y}h0" for x, y in sorted({xy(*bs[k][2:]) for pair in pairs for k in pair}))
-    status = (f"feed paused since {at} · señal en pausa" if paused
-              else f"updated {at} Bogotá · actualizado {at}")
-    t = lambda x, y, s, size, fill, extra="": (  # noqa: E731
-        f'<text x="{x}" y="{y}" font-size="{size}" fill="{fill}" {extra}>{s}</text>')
+    note = (f"The feed has been paused since {at}." if paused
+            else f"Updated {at} Bogotá time from TransMilenio\u2019s open feed.")
+    t = lambda x, y, s, size, fill, font="T": (  # noqa: E731
+        f'<text x="{x}" y="{y}" font-family="{font},sans-serif" font-size="{size}" fill="{fill}">{s}</text>')
     return "\n".join([
-        f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}" '
-        f'font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" role="img" '
-        f'aria-label="{len(bs)} buses in Bogotá now, {len(pairs)} bunched pairs">',
-        f'<rect x=".5" y=".5" width="{W - 1}" height="{H - 1}" rx="10" fill="none" stroke="{c["line"]}"/>',
-        f'<path d="{dots}" stroke="{c["dot"]}" stroke-opacity=".55" stroke-width="2.2" stroke-linecap="round"/>',
-        f'<path d="{hot}" stroke="{sig}" stroke-opacity=".18" stroke-width="7" stroke-linecap="round"/>',
-        f'<path d="{hot}" stroke="{sig}" stroke-width="2.8" stroke-linecap="round"/>',
-        f'<line x1="{MX + MW + 28}" y1="{MY}" x2="{MX + MW + 28}" y2="{MY + MH}" stroke="{c["line"]}"/>',
-        t(296, 52, "BOGOTÁ · NOW / AHORA", 13, c["muted"], 'letter-spacing="2"'),
-        t(296, 120, f"{len(bs):,}", 56, c["ink"], 'font-weight="600"'),
-        t(296, 146, "buses on the street · buses en la calle", 13, c["muted"]),
-        t(296, 224, f"{len(pairs):,}", 56, sig, 'font-weight="600"'),
-        t(296, 250, "bunched pairs · pares agrupados", 13, c["muted"]),
-        t(296, 270, f"moving, same route and next stop, ≤{MAX_M} m", 13, c["muted"]),
-        t(296, 288, f"en marcha, misma ruta y parada, a ≤{MAX_M} m", 13, c["muted"]),
-        t(296, 340, status, 12, c["muted"]),
-        t(296, 358, "source · fuente: TransMilenio open GTFS-Realtime", 12, c["muted"]),
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}" role="img" '
+        f'aria-label="{len(bs)} buses in Bogotá now, {len(pairs)} bunched pairs">', fonts(),
+        f'<rect width="{W}" height="{H}" fill="{INK}"/>',
+        f'<path d="{dots}" stroke="{PAPER}" stroke-opacity=".34" stroke-width="3" stroke-linecap="round"/>',
+        f'<path d="{hot}" stroke="{ACCENT}" stroke-opacity=".22" stroke-width="11" stroke-linecap="round"/>',
+        f'<path d="{hot}" stroke="{ACCENT}" stroke-width="4" stroke-linecap="round"/>',
+        t(72, 118, "Bogotá, right now", 44, PAPER),
+        t(64, 420, f"{len(pairs):,}", 300, MUTED if paused else ACCENT, "D"),
+        t(72, 484, "pairs of buses bunched", 34, PAPER),
+        t(72, 526, f"out of {len(bs):,} on the street", 34, MUTED),
+        t(72, 650, note, 20, MUTED),
         "</svg>"])
 
 
@@ -99,6 +98,5 @@ if __name__ == "__main__":
     bs = buses(m)
     pairs = bunched(bs, before)
     now = datetime.now(timezone.utc).timestamp()
-    for theme in THEMES:
-        (out / f"now-{theme}.svg").write_text(render(bs, pairs, m.header.timestamp, now, theme))
+    (out / "now.svg").write_text(render(bs, pairs, m.header.timestamp, now))
     print(f"{len(bs)} buses, {len(pairs)} bunched pairs, feed at {m.header.timestamp}")
