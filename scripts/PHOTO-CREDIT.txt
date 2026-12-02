@@ -1,4 +1,0 @@
-penguin.jpg: "King Penguin portrait" by Mark Dickson, CC BY-SA 2.0
-https://commons.wikimedia.org/wiki/File:King_Penguin_portrait.jpg (from https://www.flickr.com/photos/shooderz/308934489/)
-https://creativecommons.org/licenses/by-sa/2.0/
-The ASCII rendering in assets/ is a derivative of it and is shared under the same license.
