@@ -4,7 +4,7 @@
 </picture>
 
 <p align="center">
-<a href="https://www.linkedin.com/in/carlos-mora-592a421a7/">LinkedIn</a> · <a href="https://t.me/Fozzy3">Telegram</a>
+<a href="https://carlosmora.page/">carlosmora.page</a> · <a href="https://www.linkedin.com/in/carlos-mora-592a421a7/">LinkedIn</a> · <a href="https://t.me/Fozzy3">Telegram</a>
 </p>
 
 <picture>
