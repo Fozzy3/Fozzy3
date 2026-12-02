@@ -1,7 +1,7 @@
 """The profile as a neofetch: a penguin in dense colored ASCII beside the owner's "system info".
 
-Usage: uv run --with pillow python ascii.py OUT_DIR   ->  OUT_DIR/ascii.svg
-The penguin is painted here in code. The letters are plain text; their colors come
+Usage: uv run --with pillow --with numpy python ascii.py OUT_DIR   ->  OUT_DIR/ascii.svg
+The penguin is ray-marched in 3D here in code (penguin3d.py). The letters are plain text; their colors come
 from the picture itself, shrunk to one pixel per character and used as the text's fill.
 """
 import random
@@ -11,20 +11,22 @@ from io import BytesIO
 from pathlib import Path
 from xml.sax.saxutils import escape
 
-from math import cos, pi, radians, sin
+from math import cos, pi, sin
 
-from PIL import Image, ImageChops, ImageDraw, ImageFilter
+from PIL import Image, ImageEnhance
+
+from penguin3d import render
 
 HERE = Path(__file__).parent
 W, H = 1180, 650
-FS, CW, LH = 8, 4.8, 8.4  # Tux text: size, cell width (0.6 em), line height
-COLS, ROWS = 100, 68  # 480 x 571 px, Tux's own aspect
-TX, TY = 56, 50  # Tux origin: left edge, baseline of the first row
+FS, CW, LH = 7, 4.2, 7.35  # Tux text: size, cell width (0.6 em), line height
+COLS, ROWS = 100, 80  # 420 x 588 px
+TX, TY = 90, 44  # Tux origin: left edge, baseline of the first row
 BG, INK, ORANGE, DIM = "#0B0B0C", "#E8E2D6", "#FF8A1F", "#77716A"
-RAMP = " .'`^,:;Il!i~+_-?][}{1)(|/tfjrxnuvczXYUJCLQ0OZmwqpdbkhao*#MW&8%B@$"
+RAMP = ".,-~:;=!*#$@"  # the spinning-donut ramp: light to dense, reads as volume
 NOISE = "01<>/\\|=+*#%&$@?!"
 NBSP = " "
-T, DT = 10.0, 0.07  # loop length, seconds per decode frame
+DT = 0.07  # seconds per decode frame
 
 INFO = [  # neofetch-style "system info" about the owner
     ("Name", "Carlos Mora"),
@@ -43,102 +45,31 @@ PALETTE = ["#1D1F21", "#CC342B", "#198844", "#FBA922", "#3971ED", "#A36AC7", "#3
            "#969896", "#FF5F56", "#5FD068", "#FFD54F", "#6CA0FF", "#C792EA", "#5FD7D7", "#FFFFFF"]
 
 
-PW, PH, SS = 860, 1020, 2  # the penguin painting, drawn at SS x and shrunk for smooth edges
+N, FT = 24, 0.11  # turntable frames, seconds each
 
 
-def oval(cx, cy, rx, ry, angle=0, n=64):
-    a = radians(angle)
-    return [(cx + rx * cos(t) * cos(a) - ry * sin(t) * sin(a), cy + rx * cos(t) * sin(a) + ry * sin(t) * cos(a))
-            for t in (2 * pi * k / n for k in range(n))]
-
-
-def flipper(bx, by, tilt, length=170):
-    """A flipper hanging from (bx, by), tilted `tilt` degrees from straight down (negative: raised)."""
-    a = radians(tilt)
-    return oval(bx + length * sin(a), by + length * cos(a), 52, length, -tilt)
-
-
-def penguin(blink=False, wave=False) -> Image.Image:
-    """An original penguin, lit from the top left: dark coat with a rim light, white belly, orange beak and feet."""
-    size = (PW * SS, PH * SS)
-    img = Image.new("RGBA", size, (0, 0, 0, 0))
-
-    def lit(cx, cy, r, near, far):  # a colour field: `near` at (cx, cy) fading to `far` at radius r
-        field = Image.new("L", size, 255)
-        field.paste(Image.radial_gradient("L").resize((2 * r * SS, 2 * r * SS)), ((cx - r) * SS, (cy - r) * SS))
-        return Image.composite(Image.new("RGB", size, far), Image.new("RGB", size, near), field)
-
-    def layer(shapes, colour):
-        m = Image.new("L", size)
-        d = ImageDraw.Draw(m)
-        for s in shapes:
-            if len(s) == 4 and not isinstance(s[0], tuple):
-                d.ellipse([v * SS for v in s], fill=255)
-            else:
-                d.polygon([(x * SS, y * SS) for x, y in s], fill=255)
-        img.paste(colour if isinstance(colour, Image.Image) else Image.new("RGB", size, colour), mask=m)
-        return m
-
-    coat = lit(330, 240, 620, (86, 96, 118), (10, 11, 16))
-    layer([flipper(238, 470, -140 if wave else -18)], lit(200, 300, 260, (78, 88, 110), (12, 13, 18)))
-    body = layer([(255, 40, 605, 420), (165, 240, 695, 975)], coat)
-    rim = ImageChops.subtract(body, ImageChops.offset(body, -22 * SS, 10 * SS)).filter(ImageFilter.GaussianBlur(6 * SS))
-    img.paste(Image.new("RGB", size, (120, 146, 190)), mask=rim.point(lambda v: v * 3 // 4))
-    layer([flipper(640, 470, 18)], lit(620, 480, 300, (64, 72, 92), (8, 9, 13)))
-    layer([(255, 400, 605, 940)], lit(380, 520, 470, (255, 255, 252), (150, 156, 174)))
-    d = ImageDraw.Draw(img)
-    for x0 in (300, 440):  # eyes, big so they survive the shrink to letters
-        box = (x0, 150, x0 + 120, 300)
-        if blink:
-            d.arc([v * SS for v in (x0 + 10, 200, x0 + 110, 270)], 20, 160, fill=(210, 214, 224), width=7 * SS)
-            continue
-        layer([box], lit(x0 + 45, 200, 110, (255, 255, 255), (196, 202, 216)))
-        layer([(x0 + 56, 190, x0 + 112, 262)], (12, 12, 16))  # pupil, looking toward the text
-        layer([(x0 + 70, 200, x0 + 88, 218)], (255, 255, 255))
-    layer([(372, 335, 488, 405)], lit(420, 345, 70, (226, 132, 22), (158, 82, 8)))  # lower beak
-    layer([(345, 285, 515, 362)], lit(400, 300, 110, (255, 220, 96), (224, 136, 18)))  # upper beak
-    feet = lit(400, 900, 260, (255, 204, 84), (196, 104, 8))
-    layer([(255, 915, 425, 1005), (435, 915, 605, 1005)], feet)
-    for x in (312, 368, 492, 548):  # toes
-        d.line([(x * SS, 950 * SS), (x * SS, 1004 * SS)], fill=(170, 86, 6), width=5 * SS)
-    return img.resize((PW, PH), Image.LANCZOS)
-
-
-def cells(tux: Image.Image):
-    """Shrink Tux to one pixel per character: the colors, and which cells belong to him."""
-    small = tux.resize((COLS, ROWS), Image.BOX)
-    rgb = Image.new("RGB", small.size, (0, 0, 0))
-    rgb.paste(small, mask=small.getchannel("A"))
-    on = [[small.getpixel((c, r))[3] > 110 for c in range(COLS)] for r in range(ROWS)]
-    return rgb, on
-
-
-def glyphs(rgb, on) -> list[list[str]]:
-    """Dense glyphs over Tux, denser where brighter, never sparse enough to lose his black body."""
-    out = []
+def frame(i) -> tuple[list[list[str]], str]:
+    """One turntable frame: the penguin turned, rocked and flapping, as glyphs and as a colour pattern."""
+    ph = 2 * pi * i / N
+    rgb, cov = render(COLS * 3, round(COLS * 3 * ROWS * LH / (COLS * CW)),
+                      yaw=38 * sin(ph), roll=4 * cos(ph), flap=10 * max(0.0, sin(2 * ph)))
+    img = Image.fromarray((rgb * 255).astype("uint8")).resize((COLS, ROWS), Image.BOX)
+    on = Image.fromarray((cov * 255).astype("uint8")).resize((COLS, ROWS), Image.BOX)
+    rows = []
     for r in range(ROWS):
         row = []
         for c in range(COLS):
-            if not on[r][c]:
-                row.append(" ")
-                continue
-            red, green, blue = rgb.getpixel((c, r))
+            red, green, blue = img.getpixel((c, r))
             lum = (0.2126 * red + 0.7152 * green + 0.0722 * blue) / 255
-            row.append(RAMP[24 + round(lum * (len(RAMP) - 25))])
-        out.append(row)
-    return out
+            row.append(RAMP[min(len(RAMP) - 1, round(lum ** 1.1 * len(RAMP)))] if on.getpixel((c, r)) > 90 else " ")
+        rows.append(row)
+    return rows, fill(img, f"p{i}")
 
 
-def fill(rgb, pid) -> str:
-    """The colors as a pattern; black is lifted to a blue-grey so his body shows on a dark ground."""
-    lift = Image.eval(rgb, lambda v: v)  # copy
-    px = lift.load()
-    for y in range(ROWS):
-        for x in range(COLS):
-            p = px[x, y]
-            px[x, y] = tuple(round(v + (1 - v / 255) * a) for v, a in zip(p, (78, 90, 112)))
+def fill(img, pid) -> str:
+    """The colours as a pattern, one pixel per character, a little brighter so text reads on the dark ground."""
     buf = BytesIO()
-    lift.save(buf, "PNG", optimize=True)
+    ImageEnhance.Color(Image.eval(img, lambda v: min(255, round(v * 1.2 + 30)))).enhance(1.5).quantize(96).save(buf, "PNG", optimize=True)
     w, h = COLS * CW, ROWS * LH
     return (f'<pattern id="{pid}" patternUnits="userSpaceOnUse" x="{TX}" y="{TY - LH * .8:.1f}" width="{w}" '
             f'height="{h:.1f}"><image width="{w}" height="{h:.1f}" preserveAspectRatio="none" '
@@ -159,63 +90,30 @@ def decode_frames(final, n, band=0.3, seed=3):
     return frames
 
 
-def glitch(final, seed):
-    """Bands of rows torn sideways, with a few cells corrupted."""
-    rnd = random.Random(seed)
-    g = [row[:] for row in final]
-    for _ in range(8):
-        r0, shift = rnd.randrange(ROWS - 4), rnd.choice([-12, -7, -4, 4, 7, 12])
-        for r in range(r0, r0 + rnd.randint(1, 4)):
-            g[r] = g[r][-shift:] + g[r][:-shift]  # rotate the row
-            g[r] = [rnd.choice(NOISE) if ch != " " and rnd.random() < .25 else ch for ch in g[r]]
-    return g
-
-
-def visible(windows) -> str:
-    """A discrete SMIL opacity animation that shows an element only inside the given windows."""
-    times, values = [0.0], ["0"]
-    for t0, t1 in sorted(windows):
-        for t, v in ((t0, "1"), (t1, "0")):
-            if t == times[-1]:
-                values[-1] = v
-            else:
-                times.append(t)
-                values.append(v)
-    kt = ";".join(f"{t / T:.4f}" for t in times)
-    return (f'<animate attributeName="opacity" values="{";".join(values)}" keyTimes="{kt}" '
-            f'calcMode="discrete" dur="{T}s" repeatCount="indefinite"/>')
-
-
 def text_block(rows, pid) -> str:
-    lines = "".join(f'<tspan x="{TX}" y="{TY + i * LH:.1f}">{escape("".join(r)).replace(" ", NBSP)}</tspan>'
-                    for i, r in enumerate(rows))
+    lines = "".join(f'<tspan x="{TX}" y="{TY + i * LH:.1f}">{escape("".join(r).rstrip()).replace(" ", NBSP)}</tspan>'
+                    for i, r in enumerate(rows) if "".join(r).strip())
     return f'<text font-size="{FS}" fill="url(#{pid})">{lines}</text>'
 
 
 def tux_layer() -> tuple[str, str]:
-    """The penguin decodes from noise, waves, blinks, glitches once, dissolves, and starts again."""
-    pics = {"pf": penguin(), "pb": penguin(blink=True), "pw": penguin(wave=True)}
-    cols = {k: cells(v) for k, v in pics.items()}
-    final, shut, waving = (glyphs(*cols[k]) for k in ("pf", "pb", "pw"))
-    dec = decode_frames(final, 12)
-    t_in = len(dec) * DT
-    frames = [(f, "pf") for f in dec[:-1]] + [(final, "pf"), (shut, "pb"), (glitch(final, 1), "pf"),
-                                              (glitch(final, 2), "pf"), (waving, "pw")]
-    fin, sh, gA, gB, wv = range(len(dec) - 1, len(dec) + 4)
-    hi = [(1.5, 1.8), (2.1, 2.4), (2.7, 3.0)]  # waving: three swings of the raised flipper
-    win = {i: [(i * DT, (i + 1) * DT)] for i in range(len(dec) - 1)}
-    win[wv] = hi
-    win[fin] = [(t_in - DT, 1.5), (1.8, 2.1), (2.4, 2.7), (3.0, 4.6), (4.76, 6.4), (6.55, 8.9)]
-    win[sh] = [(6.4, 6.55)]
-    win[gA], win[gB] = [(4.6, 4.68)], [(4.68, 4.76)]
-    for j, i in enumerate(range(len(dec) - 2, -1, -2)):  # dissolve: the decode played back, twice as fast
-        win[i].append((8.9 + j * DT, 8.9 + (j + 1) * DT))
-    groups = "".join(f'<g opacity="0">{visible(win[i])}{text_block(frames[i][0], frames[i][1])}</g>'
-                     for i in sorted(win))
-    scan = (f'<rect x="{TX}" y="{TY}" width="{COLS * CW}" height="14" fill="{INK}" opacity=".05">'
+    """The penguin decodes out of noise once, then turns and waddles on a loop."""
+    frames = [frame(i) for i in range(N)]
+    dec = decode_frames(frames[0][0], 12)
+    t_in = (len(dec) - 1) * DT
+    out = [f'<g opacity="0"><set attributeName="opacity" to="1" begin="{k * DT:.2f}s" dur="{DT}s"/>'
+           f'{text_block(f, "p0")}</g>' for k, f in enumerate(dec[:-1])]
+    for i, (rows, _) in enumerate(frames):
+        a, b = i / N, (i + 1) / N
+        vals, kt = (("1;0", f"0;{b:.4f}") if i == 0 else ("0;1", f"0;{a:.4f}") if i == N - 1
+                    else ("0;1;0", f"0;{a:.4f};{b:.4f}"))
+        out.append(f'<g opacity="0"><animate attributeName="opacity" values="{vals}" keyTimes="{kt}" '
+                   f'calcMode="discrete" dur="{N * FT:.2f}s" begin="{t_in:.2f}s" repeatCount="indefinite"/>'
+                   f'{text_block(rows, f"p{i}")}</g>')
+    scan = (f'<rect x="{TX}" y="{TY}" width="{COLS * CW}" height="14" fill="{INK}" opacity=".03">'
             f'<animate attributeName="y" from="{TY - 14}" to="{TY + ROWS * LH}" dur="2.6s" repeatCount="indefinite"/>'
             '</rect>')
-    return "".join(fill(cols[k][0], k) for k in pics), groups + scan
+    return "".join(f[1] for f in frames), "".join(out) + scan
 
 
 def neofetch(x, y) -> tuple[str, str]:
