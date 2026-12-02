@@ -1,304 +1,277 @@
-"""Tux and a fox playing beach volleyball at sunset, in dense colored ASCII, beside an about card.
+"""The profile as a neofetch: a penguin in dense colored ASCII beside the owner's "system info".
 
 Usage: uv run --with pillow python ascii.py OUT_DIR   ->  OUT_DIR/ascii.svg
-Each frame is painted as a picture first, then turned into characters; the picture, shrunk to one pixel
-per character, is the fill that colors that frame's text.
+The penguin is painted here in code. The letters are plain text; their colors come
+from the picture itself, shrunk to one pixel per character and used as the text's fill.
 """
 import random
 import sys
 from base64 import b64encode
 from io import BytesIO
-from math import cos, pi, radians, sin
 from pathlib import Path
 from xml.sax.saxutils import escape
 
+from math import cos, pi, radians, sin
+
 from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
-W, H = 1180, 600
-FS, CW, LH = 7, 4.2, 7.4  # scene text: size, cell width (0.6 em), line height
-COLS, ROWS = 128, 66  # 538 x 488 px
-SX, SY = 40, 50  # scene origin: left edge, baseline of the first row
-PW, PH = 800, 740  # the painting
-CROP = (115, 195, 685, 195 + round(570 * ROWS * LH / (COLS * CW)))  # camera: close on the players, same aspect as the grid
-BG, INK, ORANGE, KEY = "#0B0B0C", "#E8E2D6", "#FF8A1F", "#C9853F"
-SPARSE = " .,:;-~=+*"  # backdrop glyphs: light, so the figures stand out
+HERE = Path(__file__).parent
+W, H = 1180, 650
+FS, CW, LH = 8, 4.8, 8.4  # Tux text: size, cell width (0.6 em), line height
+COLS, ROWS = 100, 68  # 480 x 571 px, Tux's own aspect
+TX, TY = 56, 50  # Tux origin: left edge, baseline of the first row
+BG, INK, ORANGE, DIM = "#0B0B0C", "#E8E2D6", "#FF8A1F", "#77716A"
 RAMP = " .'`^,:;Il!i~+_-?][}{1)(|/tfjrxnuvczXYUJCLQ0OZmwqpdbkhao*#MW&8%B@$"
+NOISE = "01<>/\\|=+*#%&$@?!"
 NBSP = " "
-N, DT = 24, 0.08  # frames per rally, seconds per frame
+T, DT = 10.0, 0.07  # loop length, seconds per decode frame
 
-HORIZON, SHORE, GROUND = 430, 520, 655
-TUX_X, FOX_X, NET_X, SUN_X = 215, 548, 375, 260
-HIT_TUX, HIT_FOX = (TUX_X + 10, 300), (FOX_X - 70, 292)  # just above each hopping head
-
-BANNER = """\
-███████╗ ██████╗ ███████╗███████╗██╗   ██╗██████╗
-██╔════╝██╔═══██╗╚══███╔╝╚══███╔╝╚██╗ ██╔╝╚════██╗
-█████╗  ██║   ██║  ███╔╝   ███╔╝  ╚████╔╝  █████╔╝
-██╔══╝  ██║   ██║ ███╔╝   ███╔╝    ╚██╔╝   ╚═══██╗
-██║     ╚██████╔╝███████╗███████╗   ██║   ██████╔╝
-╚═╝      ╚═════╝ ╚══════╝╚══════╝   ╚═╝   ╚═════╝""".splitlines()
-BLH = 15 * 1.32  # banner line height: the font's full ascent + descent, so box glyphs join
-ABOUT = [
-    ("name", "Carlos Mora"),
-    ("role", "Software developer · AI & data · Researcher"),
-    ("now", "AI lead @ Internet Inteligente Distrital"),
-    ("study", "MSc Information & Communication Sciences"),
-    ("work", "Software contractor @ IGAC"),
-    ("stack", "Python · TypeScript · SQL · PyTorch · React"),
-    ("base", "Bogotá, Colombia"),
+INFO = [  # neofetch-style "system info" about the owner
+    ("Name", "Carlos Mora"),
+    ("Role", "Software developer · AI & data · Researcher"),
+    ("Now", "AI lead @ Internet Inteligente Distrital"),
+    ("Study", "MSc Information & Communication Sciences"),
+    ("Work", "Software contractor @ IGAC"),
+    ("Stack", "Python · TypeScript · SQL · PyTorch · React"),
+    ("OS", "Fedora Linux"),
+    ("Shell", "zsh"),
+    ("Editor", "LazyVim"),
+    ("Mux", "tmux · zellij"),
+    ("Base", "Bogotá, Colombia"),
 ]
+PALETTE = ["#1D1F21", "#CC342B", "#198844", "#FBA922", "#3971ED", "#A36AC7", "#3971ED", "#C5C8C6",
+           "#969896", "#FF5F56", "#5FD068", "#FFD54F", "#6CA0FF", "#C792EA", "#5FD7D7", "#FFFFFF"]
 
 
-def mix(a, b, t):
-    return tuple(round(x + (y - x) * t) for x, y in zip(a, b))
+PW, PH, SS = 860, 1020, 2  # the penguin painting, drawn at SS x and shrunk for smooth edges
 
 
-def oval(cx, cy, rx, ry, angle=0, n=48):
-    """An ellipse as a polygon, so it can be rotated."""
+def oval(cx, cy, rx, ry, angle=0, n=64):
     a = radians(angle)
     return [(cx + rx * cos(t) * cos(a) - ry * sin(t) * sin(a), cy + rx * cos(t) * sin(a) + ry * sin(t) * cos(a))
-            for t in (2 * pi * i / n for i in range(n))]
+            for t in (2 * pi * k / n for k in range(n))]
 
 
-def backdrop(i) -> Image.Image:
-    """Sky, setting sun, sea with moving swell, sand."""
-    img = Image.new("RGB", (PW, PH))
-    d = ImageDraw.Draw(img)
-    top, low = (10, 16, 30), (58, 74, 104)
-    for y in range(HORIZON):
-        d.line([(0, y), (PW, y)], fill=mix(top, low, (y / HORIZON) ** 1.6))
-    for k in range(8, 0, -1):  # a small setting sun with its glow, behind Tux so his dark shape reads
-        r = 44 + k * 9
-        d.ellipse([SUN_X - r, HORIZON - r + 20, SUN_X + r, HORIZON + r + 20],
-                  fill=mix((255, 200, 110), mix(top, low, .9), k / 8))
-    d.ellipse([SUN_X - 44, HORIZON - 24, SUN_X + 44, HORIZON + 64], fill=(255, 222, 140))
-    rnd = random.Random(5)
-    for _ in range(40):
-        x, y = rnd.randrange(PW), rnd.randrange(HORIZON - 120)
-        if (x + i * 7) % 5:  # twinkle
-            d.ellipse([x - 3, y - 4, x + 3, y + 4], fill=(230, 230, 255))
-    d.rectangle([0, HORIZON, PW, SHORE], fill=(22, 58, 82))
-    for y in range(HORIZON + 10, SHORE, 16):
-        for x in range(-80, PW, 80):
-            x0 = x + (i * 6 + y * 3) % 80
-            d.line([(x0, y), (x0 + 34, y)], fill=(90, 150, 180), width=4)
-    d.rectangle([0, SHORE, PW, PH], fill=(122, 94, 60))  # dark sand: fine grain, the players stay on top
-    for x in range(-60, PW, 60):  # foam
-        x0 = x + (i * 4) % 60
-        d.line([(x0, SHORE + 4), (x0 + 30, SHORE + 4)], fill=(240, 236, 220), width=6)
-    for _ in range(900):
-        x, y = rnd.randrange(PW), rnd.randrange(SHORE + 10, PH)
-        d.point((x, y), fill=(190, 150, 98))
-    return img
+def flipper(bx, by, tilt, length=170):
+    """A flipper hanging from (bx, by), tilted `tilt` degrees from straight down (negative: raised)."""
+    a = radians(tilt)
+    return oval(bx + length * sin(a), by + length * cos(a), 52, length, -tilt)
 
 
-def tux(d, m, x, lift, flap):
-    """Tux facing the net: body, belly, eyes, beak, flippers (raised when he strikes), feet."""
-    g = GROUND - lift
-    char, white, yellow = (64, 70, 82), (244, 242, 236), (245, 180, 30)
-    for layer, col in ((d, None), (m, 255)):
-        paint = lambda shape, c, layer=layer, col=col: layer.polygon(shape, fill=col or c)  # noqa: E731
-        paint(oval(x - 70, g - 150, 24, 72, 25 - flap), char)
-        paint(oval(x + 72, g - 150, 24, 72, -25 + flap), char)
-        paint(oval(x, g - 120, 88, 122), char)
-        paint(oval(x + 4, g - 245, 64, 60), char)
-        paint(oval(x + 14, g - 100, 62, 94), white)
-        paint(oval(x - 32, g - 6, 44, 16), yellow)
-        paint(oval(x + 50, g - 6, 44, 16), yellow)
-        paint(oval(x - 10, g - 258, 15, 22), white)
-        paint(oval(x + 26, g - 258, 15, 22), white)
-        paint(oval(x - 6, g - 254, 6, 9), (20, 20, 24))
-        paint(oval(x + 30, g - 254, 6, 9), (20, 20, 24))
-        paint(oval(x + 14, g - 222, 34, 14), yellow)
+def penguin(blink=False, wave=False) -> Image.Image:
+    """An original penguin, lit from the top left: dark coat with a rim light, white belly, orange beak and feet."""
+    size = (PW * SS, PH * SS)
+    img = Image.new("RGBA", size, (0, 0, 0, 0))
 
+    def lit(cx, cy, r, near, far):  # a colour field: `near` at (cx, cy) fading to `far` at radius r
+        field = Image.new("L", size, 255)
+        field.paste(Image.radial_gradient("L").resize((2 * r * SS, 2 * r * SS)), ((cx - r) * SS, (cy - r) * SS))
+        return Image.composite(Image.new("RGB", size, far), Image.new("RGB", size, near), field)
 
-def fox(d, m, x, lift, wag):
-    """The fox facing the net: tail with a white tip, body, white chest, dark socks, head, ears."""
-    g = GROUND - lift
-    orange, dark, white, cream = (236, 112, 38), (46, 28, 20), (246, 240, 228), (255, 200, 150)
-    for layer, col in ((d, None), (m, 255)):
-        paint = lambda shape, c, layer=layer, col=col: layer.polygon(shape, fill=col or c)  # noqa: E731
-        a, cx, cy = 12 + wag, x + 95, g - 150  # tail up over the back
-        paint(oval(cx, cy, 44, 104, a), orange)
-        paint(oval(cx + 78 * sin(radians(a)), cy - 78 * cos(radians(a)), 34, 34, a), white)  # tip, at the tail's end
-        paint(oval(x + 30, g - 100, 100, 58), orange)
-        for lx in (x - 40, x - 8, x + 80, x + 108):
-            paint([(lx - 11, g - 70), (lx + 11, g - 70), (lx + 11, g), (lx - 11, g)], orange)
-            paint([(lx - 11, g - 34), (lx + 11, g - 34), (lx + 11, g), (lx - 11, g)], dark)
-        paint(oval(x - 42, g - 118, 38, 50), white)
-        paint(oval(x - 48, g - 170, 40, 46, 20), orange)
-        paint(oval(x - 70, g - 205, 52, 48), orange)
-        paint([(x - 104, g - 218), (x - 165, g - 186), (x - 104, g - 172)], orange)
-        paint([(x - 112, g - 196), (x - 165, g - 186), (x - 104, g - 172), (x - 60, g - 180)], white)
-        paint(oval(x - 163, g - 188, 9, 9), dark)
-        for ex, tilt in ((x - 96, -12), (x - 44, 10)):
-            paint([(ex - 22, g - 236), (ex + 22, g - 236), (ex + tilt, g - 310)], orange)
-            paint([(ex - 10, g - 240), (ex + 10, g - 240), (ex + tilt * .9, g - 290)], cream)
-            paint([(ex + tilt - 8, g - 292), (ex + tilt + 8, g - 292), (ex + tilt, g - 310)], dark)
-        paint(oval(x - 92, g - 212, 7, 10), dark)
-
-
-def net(d, m):
-    for layer, col in ((d, None), (m, 255)):
-        layer.rectangle([NET_X - 5, 330, NET_X + 5, GROUND], fill=col or (200, 196, 186))
-        layer.rectangle([NET_X - 60, 330, NET_X + 60, 342], fill=col or (246, 244, 236))
-    for y in range(350, 440, 14):
-        d.line([(NET_X - 58, y), (NET_X + 58, y)], fill=(170, 170, 160), width=2)
-    for x in range(NET_X - 56, NET_X + 60, 14):
-        d.line([(x, 342), (x, 436)], fill=(170, 170, 160), width=2)
-    m.rectangle([NET_X - 58, 342, NET_X + 58, 436], fill=255)
-
-
-def texture(d, mask, i, tux_up):
-    """Fur strokes on the fox and a sheen on Tux, so a flat colour turns into varied glyphs."""
-    rnd = random.Random(11)
-    for _ in range(420):
-        x, y = rnd.randrange(FOX_X - 190, FOX_X + 200), rnd.randrange(GROUND - 320, GROUND)
-        if mask.getpixel((x, y)) and d.im.getpixel((x, y))[0] > 200 and d.im.getpixel((x, y))[2] < 90:
-            dx, dy = rnd.choice([(10, 4), (12, -3), (8, 6)])
-            d.line([(x, y), (x + dx, y + dy)], fill=rnd.choice([(200, 84, 24), (255, 150, 70)]), width=3)
-    for k in range(8 * (not tux_up), 0, -1):  # sheen on the crown of Tux's head (not while he hops)
-        r = k * 3
-        d.ellipse([TUX_X - 26 - r, GROUND - 282 - r * .7, TUX_X - 26 + r, GROUND - 282 + r * .7],
-                  fill=mix((64, 70, 82), (150, 160, 178), 1 - k / 8))
-
-
-def ball_at(t):
-    (x0, y0), (x1, y1) = HIT_TUX, HIT_FOX
-    return x0 + (x1 - x0) * t, y0 + (y1 - y0) * t - 380 * t * (1 - t)
-
-
-def paint(i) -> tuple[Image.Image, Image.Image]:
-    """Frame i of the rally: the ball flies to the fox and back; whoever strikes it hops."""
-    half = N // 2
-    t = i / (half - 1) if i < half else 1 - (i - half) / (half - 1)
-    img, mask = backdrop(i), Image.new("L", (PW, PH))
-    d, m = ImageDraw.Draw(img), ImageDraw.Draw(mask)
-    net(d, m)
-    strike_t, strike_f = t < .1, t > .9
-    tux(d, m, TUX_X, 26 if strike_t else 0, 60 if strike_t else 0)
-    fox(d, m, FOX_X, 26 if strike_f else 0, 14 * sin(2 * pi * i / 8))
-    for back, alpha in ((2, .35), (1, .6)):  # trail
-        j = i - back
-        if j >= 0 and (j < half) == (i < half):
-            tj = j / (half - 1) if j < half else 1 - (j - half) / (half - 1)
-            bx, by = ball_at(tj)
-            d.ellipse([bx - 10, by - 10, bx + 10, by + 10], fill=mix((40, 40, 60), (255, 120, 80), alpha))
-    texture(d, mask, i, strike_t)
-    bx, by = ball_at(t)
-    for layer, col in ((d, (255, 92, 60)), (m, 255)):
-        layer.ellipse([bx - 20, by - 20, bx + 20, by + 20], fill=col)
-    d.ellipse([bx - 8, by - 14, bx + 4, by - 4], fill=(255, 236, 220))
-    return img, mask
-
-
-def to_ascii(img, mask) -> tuple[list[str], Image.Image]:
-    """Figures in the full dense ramp, shaded rounder toward their middle; the backdrop in light glyphs only."""
-    edges = img.convert("L").filter(ImageFilter.FIND_EDGES).point(lambda v: 255 if v > 40 else 0)
-    ink = Image.composite(Image.new("RGB", img.size, (12, 12, 14)), img, ImageChops.multiply(edges, mask))
-    lit = ImageChops.multiply(ink, Image.merge("RGB", [mask.filter(ImageFilter.GaussianBlur(22)).point(
-        lambda v: 150 + v * 105 // 255)] * 3))
-    img = Image.composite(lit, img, mask)
-    img, mask = img.crop(CROP), mask.crop(CROP)
-    small, sm = img.resize((COLS, ROWS), Image.BOX), mask.resize((COLS, ROWS), Image.BOX)
-    rows = []
-    for r in range(ROWS):
-        line = ""
-        for c in range(COLS):
-            red, green, blue = small.getpixel((c, r))
-            lum = (0.2126 * red + 0.7152 * green + 0.0722 * blue) / 255
-            if sm.getpixel((c, r)) > 128:  # figures: the whole ramp, so linework reads as light glyphs
-                line += RAMP[max(6, round(lum ** .85 * (len(RAMP) - 1)))]
+    def layer(shapes, colour):
+        m = Image.new("L", size)
+        d = ImageDraw.Draw(m)
+        for s in shapes:
+            if len(s) == 4 and not isinstance(s[0], tuple):
+                d.ellipse([v * SS for v in s], fill=255)
             else:
-                line += SPARSE[round(lum ** 2 * (len(SPARSE) - 1))]
-        rows.append(line)
-    return rows, small
+                d.polygon([(x * SS, y * SS) for x, y in s], fill=255)
+        img.paste(colour if isinstance(colour, Image.Image) else Image.new("RGB", size, colour), mask=m)
+        return m
+
+    coat = lit(330, 240, 620, (86, 96, 118), (10, 11, 16))
+    layer([flipper(238, 470, -140 if wave else -18)], lit(200, 300, 260, (78, 88, 110), (12, 13, 18)))
+    body = layer([(255, 40, 605, 420), (165, 240, 695, 975)], coat)
+    rim = ImageChops.subtract(body, ImageChops.offset(body, -22 * SS, 10 * SS)).filter(ImageFilter.GaussianBlur(6 * SS))
+    img.paste(Image.new("RGB", size, (120, 146, 190)), mask=rim.point(lambda v: v * 3 // 4))
+    layer([flipper(640, 470, 18)], lit(620, 480, 300, (64, 72, 92), (8, 9, 13)))
+    layer([(255, 400, 605, 940)], lit(380, 520, 470, (255, 255, 252), (150, 156, 174)))
+    d = ImageDraw.Draw(img)
+    for x0 in (300, 440):  # eyes, big so they survive the shrink to letters
+        box = (x0, 150, x0 + 120, 300)
+        if blink:
+            d.arc([v * SS for v in (x0 + 10, 200, x0 + 110, 270)], 20, 160, fill=(210, 214, 224), width=7 * SS)
+            continue
+        layer([box], lit(x0 + 45, 200, 110, (255, 255, 255), (196, 202, 216)))
+        layer([(x0 + 56, 190, x0 + 112, 262)], (12, 12, 16))  # pupil, looking toward the text
+        layer([(x0 + 70, 200, x0 + 88, 218)], (255, 255, 255))
+    layer([(372, 335, 488, 405)], lit(420, 345, 70, (226, 132, 22), (158, 82, 8)))  # lower beak
+    layer([(345, 285, 515, 362)], lit(400, 300, 110, (255, 220, 96), (224, 136, 18)))  # upper beak
+    feet = lit(400, 900, 260, (255, 204, 84), (196, 104, 8))
+    layer([(255, 915, 425, 1005), (435, 915, 605, 1005)], feet)
+    for x in (312, 368, 492, 548):  # toes
+        d.line([(x * SS, 950 * SS), (x * SS, 1004 * SS)], fill=(170, 86, 6), width=5 * SS)
+    return img.resize((PW, PH), Image.LANCZOS)
 
 
-def frame_svg(i, rows, colours) -> tuple[str, str]:
+def cells(tux: Image.Image):
+    """Shrink Tux to one pixel per character: the colors, and which cells belong to him."""
+    small = tux.resize((COLS, ROWS), Image.BOX)
+    rgb = Image.new("RGB", small.size, (0, 0, 0))
+    rgb.paste(small, mask=small.getchannel("A"))
+    on = [[small.getpixel((c, r))[3] > 110 for c in range(COLS)] for r in range(ROWS)]
+    return rgb, on
+
+
+def glyphs(rgb, on) -> list[list[str]]:
+    """Dense glyphs over Tux, denser where brighter, never sparse enough to lose his black body."""
+    out = []
+    for r in range(ROWS):
+        row = []
+        for c in range(COLS):
+            if not on[r][c]:
+                row.append(" ")
+                continue
+            red, green, blue = rgb.getpixel((c, r))
+            lum = (0.2126 * red + 0.7152 * green + 0.0722 * blue) / 255
+            row.append(RAMP[24 + round(lum * (len(RAMP) - 25))])
+        out.append(row)
+    return out
+
+
+def fill(rgb, pid) -> str:
+    """The colors as a pattern; black is lifted to a blue-grey so his body shows on a dark ground."""
+    lift = Image.eval(rgb, lambda v: v)  # copy
+    px = lift.load()
+    for y in range(ROWS):
+        for x in range(COLS):
+            p = px[x, y]
+            px[x, y] = tuple(round(v + (1 - v / 255) * a) for v, a in zip(p, (78, 90, 112)))
     buf = BytesIO()
-    lift = colours.point(lambda v: min(255, round(v * 1.25 + 18)))  # characters cover part of a cell: brighten
-    lift.quantize(96).save(buf, "PNG", optimize=True)
+    lift.save(buf, "PNG", optimize=True)
     w, h = COLS * CW, ROWS * LH
-    pattern = (f'<pattern id="p{i}" patternUnits="userSpaceOnUse" x="{SX}" y="{SY - LH * .8:.1f}" width="{w}" '
-               f'height="{h:.1f}"><image width="{w}" height="{h:.1f}" preserveAspectRatio="none" '
-               f'style="image-rendering:pixelated" href="data:image/png;base64,{b64encode(buf.getvalue()).decode()}"/>'
-               '</pattern>')
-    text = "".join(f'<tspan x="{SX}" y="{SY + r * LH:.1f}">{escape(line).replace(" ", NBSP)}</tspan>'
-                   for r, line in enumerate(rows))
-    return pattern, f'<text font-size="{FS}" fill="url(#p{i})">{text}</text>'
+    return (f'<pattern id="{pid}" patternUnits="userSpaceOnUse" x="{TX}" y="{TY - LH * .8:.1f}" width="{w}" '
+            f'height="{h:.1f}"><image width="{w}" height="{h:.1f}" preserveAspectRatio="none" '
+            f'style="image-rendering:pixelated" href="data:image/png;base64,{b64encode(buf.getvalue()).decode()}"/>'
+            '</pattern>')
 
 
-def scene() -> tuple[str, str]:
-    T, defs, groups = N * DT, [], []
-    for i in range(N):
-        pattern, text = frame_svg(i, *to_ascii(*paint(i)))
-        defs.append(pattern)
-        kt = f"0;{i / N:.4f};{(i + 1) / N:.4f}" if i else f"0;{1 / N:.4f}"
-        vals = "0;1;0" if i else "1;0"
-        groups.append(f'<g opacity="0"><animate attributeName="opacity" values="{vals}" keyTimes="{kt}" '
-                      f'calcMode="discrete" dur="{T:.2f}s" repeatCount="indefinite"/>{text}</g>')
-    return "".join(defs), "".join(groups)
+def decode_frames(final, n, band=0.3, seed=3):
+    """A wave of noise runs down the picture and leaves Tux behind it."""
+    rnd = random.Random(seed)
+    order = [[0.75 * r / ROWS + 0.25 * rnd.random() for _ in range(COLS)] for r in range(ROWS)]
+    frames = []
+    for k in range(n):
+        p = k / (n - 1) * (1 + band)
+        frames.append([[final[r][c] if order[r][c] <= p - band else
+                        rnd.choice(NOISE) if order[r][c] <= p and final[r][c] != " " else " "
+                        for c in range(COLS)] for r in range(ROWS)])
+    return frames
 
 
-def terminal(x, y) -> tuple[str, str]:
-    """The about card: the command typed one character at a time, its output shown line by line."""
-    fs, cw, lh = 16, 9.6, 27
-    clips, o, t = [], [], 1.2
-    s = "cat about.txt"
-    n = len(s) + 2
+def glitch(final, seed):
+    """Bands of rows torn sideways, with a few cells corrupted."""
+    rnd = random.Random(seed)
+    g = [row[:] for row in final]
+    for _ in range(8):
+        r0, shift = rnd.randrange(ROWS - 4), rnd.choice([-12, -7, -4, 4, 7, 12])
+        for r in range(r0, r0 + rnd.randint(1, 4)):
+            g[r] = g[r][-shift:] + g[r][:-shift]  # rotate the row
+            g[r] = [rnd.choice(NOISE) if ch != " " and rnd.random() < .25 else ch for ch in g[r]]
+    return g
+
+
+def visible(windows) -> str:
+    """A discrete SMIL opacity animation that shows an element only inside the given windows."""
+    times, values = [0.0], ["0"]
+    for t0, t1 in sorted(windows):
+        for t, v in ((t0, "1"), (t1, "0")):
+            if t == times[-1]:
+                values[-1] = v
+            else:
+                times.append(t)
+                values.append(v)
+    kt = ";".join(f"{t / T:.4f}" for t in times)
+    return (f'<animate attributeName="opacity" values="{";".join(values)}" keyTimes="{kt}" '
+            f'calcMode="discrete" dur="{T}s" repeatCount="indefinite"/>')
+
+
+def text_block(rows, pid) -> str:
+    lines = "".join(f'<tspan x="{TX}" y="{TY + i * LH:.1f}">{escape("".join(r)).replace(" ", NBSP)}</tspan>'
+                    for i, r in enumerate(rows))
+    return f'<text font-size="{FS}" fill="url(#{pid})">{lines}</text>'
+
+
+def tux_layer() -> tuple[str, str]:
+    """The penguin decodes from noise, waves, blinks, glitches once, dissolves, and starts again."""
+    pics = {"pf": penguin(), "pb": penguin(blink=True), "pw": penguin(wave=True)}
+    cols = {k: cells(v) for k, v in pics.items()}
+    final, shut, waving = (glyphs(*cols[k]) for k in ("pf", "pb", "pw"))
+    dec = decode_frames(final, 12)
+    t_in = len(dec) * DT
+    frames = [(f, "pf") for f in dec[:-1]] + [(final, "pf"), (shut, "pb"), (glitch(final, 1), "pf"),
+                                              (glitch(final, 2), "pf"), (waving, "pw")]
+    fin, sh, gA, gB, wv = range(len(dec) - 1, len(dec) + 4)
+    hi = [(1.5, 1.8), (2.1, 2.4), (2.7, 3.0)]  # waving: three swings of the raised flipper
+    win = {i: [(i * DT, (i + 1) * DT)] for i in range(len(dec) - 1)}
+    win[wv] = hi
+    win[fin] = [(t_in - DT, 1.5), (1.8, 2.1), (2.4, 2.7), (3.0, 4.6), (4.76, 6.4), (6.55, 8.9)]
+    win[sh] = [(6.4, 6.55)]
+    win[gA], win[gB] = [(4.6, 4.68)], [(4.68, 4.76)]
+    for j, i in enumerate(range(len(dec) - 2, -1, -2)):  # dissolve: the decode played back, twice as fast
+        win[i].append((8.9 + j * DT, 8.9 + (j + 1) * DT))
+    groups = "".join(f'<g opacity="0">{visible(win[i])}{text_block(frames[i][0], frames[i][1])}</g>'
+                     for i in sorted(win))
+    scan = (f'<rect x="{TX}" y="{TY}" width="{COLS * CW}" height="14" fill="{INK}" opacity=".05">'
+            f'<animate attributeName="y" from="{TY - 14}" to="{TY + ROWS * LH}" dur="2.6s" repeatCount="indefinite"/>'
+            '</rect>')
+    return "".join(fill(cols[k][0], k) for k in pics), groups + scan
+
+
+def neofetch(x, y) -> tuple[str, str]:
+    """`neofetch` typed, then its output a line at a time: title, rule, keys and values, colour blocks."""
+    fs, cw, lh = 16, 9.6, 25
+    o, t = [], 0.9
+    n = len("neofetch") + 2
     steps = ";".join(f"{k * cw:.1f}" for k in range(n + 1))
-    clips.append(f'<clipPath id="c0"><rect x="{x}" y="{y - fs}" height="{lh}" width="0">'
-                 f'<animate attributeName="width" values="{steps}" calcMode="discrete" begin="{t:.2f}s" '
-                 f'dur="{n * .06:.2f}s" fill="freeze"/></rect></clipPath>')
-    o.append(f'<text x="{x}" y="{y}" font-size="{fs}" clip-path="url(#c0)">'
-             f'<tspan fill="{ORANGE}">$ </tspan><tspan fill="{INK}">{s}</tspan></text>')
-    t += n * .06 + .2
-    for k, (key, value) in enumerate(ABOUT):
-        o.append(f'<text x="{x}" y="{y + (k + 1) * lh}" font-size="{fs}" opacity="0">'
-                 f'<tspan fill="{KEY}">{key.ljust(7).replace(" ", NBSP)}</tspan>'
-                 f'<tspan fill="{INK}">{escape(value)}</tspan>'
+    clip = (f'<clipPath id="cmd"><rect x="{x}" y="{y - fs}" height="{lh}" width="0">'
+            f'<animate attributeName="width" values="{steps}" calcMode="discrete" begin="{t:.2f}s" '
+            f'dur="{n * .07:.2f}s" fill="freeze"/></rect></clipPath>')
+    o.append(f'<text x="{x}" y="{y}" font-size="{fs}" clip-path="url(#cmd)">'
+             f'<tspan fill="{ORANGE}">$ </tspan><tspan fill="{INK}">neofetch</tspan></text>')
+    t += n * .07 + .3
+
+    def line(yy, body, size=fs):
+        nonlocal t
+        o.append(f'<text x="{x}" y="{yy:.1f}" font-size="{size}" opacity="0">{body}'
                  f'<set attributeName="opacity" to="1" begin="{t:.2f}s" fill="freeze"/></text>')
-        t += .1
-    yy = y + (len(ABOUT) + 1) * lh + 12
-    o.append(f'<text x="{x}" y="{yy}" font-size="{fs}" fill="{ORANGE}" opacity="0">$ '
+        t += .06
+
+    yy = y + lh * 1.6
+    line(yy, f'<tspan fill="{ORANGE}">carlos</tspan><tspan fill="{INK}">@</tspan><tspan fill="{ORANGE}">fozzy3</tspan>')
+    yy += lh
+    line(yy, f'<tspan fill="{DIM}">{"-" * 13}</tspan>')
+    for key, value in INFO:
+        yy += lh
+        line(yy, f'<tspan fill="{ORANGE}">{key}</tspan><tspan fill="{INK}">: {escape(value)}</tspan>')
+    yy += lh * 1.5
+    for row in (PALETTE[:8], PALETTE[8:]):
+        line(yy, "".join(f'<tspan fill="{c}">███</tspan>' for c in row))
+        yy += 19
+    yy += lh * .9
+    o.append(f'<text x="{x}" y="{yy:.1f}" font-size="{fs}" fill="{ORANGE}" opacity="0">$ '
              f'<set attributeName="opacity" to="1" begin="{t:.2f}s" fill="freeze"/>'
              f'<tspan fill="{INK}">█<animate attributeName="opacity" values="1;0" calcMode="discrete" dur="1s" '
              f'begin="{t:.2f}s" repeatCount="indefinite"/></tspan></text>')
-    return "".join(clips), "".join(o)
-
-
-def banner(x, y) -> str:
-    solid = ["".join(ch if ch == "█" else " " for ch in r) for r in BANNER]  # two tones: blocks, then shadow
-    shade = ["".join(" " if ch == "█" else ch for ch in r) for r in BANNER]
-    block = lambda rows, cls: (  # noqa: E731
-        f'<text class="{cls}">' + "".join(f'<tspan x="{x}" y="{y + i * BLH:.1f}">{r.replace(" ", NBSP)}</tspan>'
-                                          for i, r in enumerate(rows)) + "</text>")
-    return block(shade, "s") + block(solid, "b")
+    return clip, "".join(o)
 
 
 def svg() -> str:
-    bx, by = 624, 92
-    clips, term = terminal(bx, by + 6 * BLH + 52)
-    patterns, frames = scene()
-    font = b64encode((Path(__file__).parent / "fonts" / "jetbrainsmono.woff2").read_bytes()).decode()
+    patterns, tux = tux_layer()
+    clip, info = neofetch(616, 76)
+    font = b64encode((HERE / "fonts" / "jetbrainsmono.woff2").read_bytes()).decode()
     return "\n".join([
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}" role="img" '
-        'aria-label="Fozzy3. Tux the Linux penguin and a fox play beach volleyball at sunset in ASCII, beside a '
-        'terminal: Carlos Mora, software developer, AI and data, researcher; AI lead at Internet Inteligente '
-        'Distrital; MSc in Information and Communication Sciences; software contractor at IGAC; Bogotá, Colombia.">',
+        'aria-label="neofetch for Carlos Mora (carlos@fozzy3): a penguin in ASCII beside the info: software developer, '
+        'AI and data, researcher; AI lead at Internet Inteligente Distrital; MSc in Information and Communication '
+        'Sciences; software contractor at IGAC; Python, TypeScript, SQL, PyTorch, React; Fedora Linux, zsh, LazyVim, '
+        'tmux and zellij; Bogotá, Colombia.">',
         f'<style>@font-face{{font-family:J;src:url(data:font/woff2;base64,{font})}}'
-        f'text{{font-family:J,ui-monospace,monospace;white-space:pre}}'
-        f'.b{{font-size:15px;fill:{ORANGE}}}.s{{font-size:15px;fill:#6E3B12}}</style>',
-        f'<defs>{patterns}{clips}<pattern id="crt" width="4" height="4" patternUnits="userSpaceOnUse">'
-        '<rect width="4" height="2" fill="#000" opacity=".1"/></pattern>'
-        f'<clipPath id="bn"><rect x="{bx}" y="{by - 20}" height="140" width="0">'
-        '<animate attributeName="width" from="0" to="480" begin=".2s" dur=".9s" fill="freeze"/></rect></clipPath>'
-        '</defs>',
+        'text{font-family:J,ui-monospace,monospace;white-space:pre}</style>',
+        f'<defs>{patterns}{clip}<pattern id="crt" width="4" height="4" patternUnits="userSpaceOnUse">'
+        '<rect width="4" height="2" fill="#000" opacity=".1"/></pattern></defs>',
         f'<rect width="{W}" height="{H}" rx="14" fill="{BG}"/>',
-        frames,
-        f'<g clip-path="url(#bn)">{banner(bx, by)}</g>',
-        term,
+        tux, info,
         f'<rect width="{W}" height="{H}" rx="14" fill="url(#crt)"/>',
         "</svg>"])
 
